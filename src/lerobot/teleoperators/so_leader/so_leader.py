@@ -22,6 +22,7 @@ from lerobot.motors.feetech import (
     FeetechMotorsBus,
     OperatingMode,
 )
+from lerobot.robots.so_follower.seam_joint import SeamRange
 from lerobot.utils.decorators import check_if_already_connected, check_if_not_connected
 
 from ..teleoperator import Teleoperator
@@ -73,6 +74,8 @@ class SOLeader(Teleoperator):
             },
             calibration=self.calibration,
         )
+        # wrist_roll through the 4095/0 seam (docs/LOG.md P-004), read like dev_scripts/mirror_leader.py
+        self.seam = SeamRange(config.wrist_roll_range_file, "L") if config.wrist_roll_range_file else None
 
     @property
     def action_features(self) -> dict[str, type]:
@@ -170,6 +173,11 @@ class SOLeader(Teleoperator):
         start = time.perf_counter()
         action = self.bus.sync_read("Present_Position", num_retry=self.config.num_read_retries)
         action = {f"{motor}.pos": val for motor, val in action.items()}
+        if self.seam:
+            ticks = self.bus.sync_read(
+                "Present_Position", "wrist_roll", normalize=False, num_retry=self.config.num_read_retries
+            )["wrist_roll"]
+            action["wrist_roll.pos"] = self.seam.to_value(ticks)
         dt_ms = (time.perf_counter() - start) * 1e3
         logger.debug(f"{self} read action: {dt_ms:.1f}ms")
         return action

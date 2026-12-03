@@ -14,6 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import atexit
+import contextlib
 import logging
 import time
 from functools import cached_property
@@ -30,6 +32,7 @@ from lerobot.utils.decorators import check_if_already_connected, check_if_not_co
 from ..robot import Robot
 from ..utils import ensure_safe_goal_position
 from .config_so_follower import SOFollowerRobotConfig
+from .seam_joint import TURN, SeamRange, velocity_command
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +86,10 @@ class SOFollower(Robot):
             calibration=self.calibration,
         )
         self.cameras = make_cameras_from_configs(config.cameras)
+        # wrist_roll through the 4095/0 seam (docs/LOG.md P-004), driven like dev_scripts/mirror_leader.py
+        self.seam = SeamRange(config.wrist_roll_range_file, "F") if config.wrist_roll_range_file else None
+        self._seam_homing = 0
+        self._seam_flag = ""
 
     @property
     def _motors_ft(self) -> dict[str, type]:
@@ -128,7 +135,11 @@ class SOFollower(Robot):
         for cam in self.cameras.values():
             cam.connect()
 
+        if self.seam:
+            self._seam_stop_leftover()
         self.configure()
+        if self.seam:
+            self._seam_start()
         logger.info(f"{self} connected.")
 
     @property
@@ -207,6 +218,8 @@ class SOFollower(Robot):
         start = time.perf_counter()
         obs_dict = self.bus.sync_read("Present_Position", num_retry=self.config.num_read_retries)
         obs_dict = {f"{motor}.pos": val for motor, val in obs_dict.items()}
+        if self.seam:
+            obs_dict["wrist_roll.pos"] = self.seam.to_value(self._seam_ticks())
         dt_ms = (time.perf_counter() - start) * 1e3
         logger.debug(f"{self} read state: {dt_ms:.1f}ms")
 
@@ -242,6 +255,8 @@ class SOFollower(Robot):
         """
 
         goal_pos = {key.removesuffix(".pos"): val for key, val in action.items() if key.endswith(".pos")}
+        # wrist_roll in speed mode is driven by _seam_drive, not by Goal_Position
+        seam_goal = goal_pos.pop("wrist_roll", None) if self.seam else None
 
         # Cap goal position when too far away from present position.
         # /!\ Slower fps expected due to reading from the follower.
@@ -252,10 +267,101 @@ class SOFollower(Robot):
 
         # Send goal position to the arm
         self.bus.sync_write("Goal_Position", goal_pos)
-        return {f"{motor}.pos": val for motor, val in goal_pos.items()}
+        sent = dict(goal_pos)
+        if seam_goal is not None:
+            sent["wrist_roll"] = self._seam_drive(seam_goal)
+        return {f"{motor}.pos": sent[motor] for motor in self.bus.motors if motor in sent}
+
+    def _seam_read(self, data_name: str) -> int:
+        """Read wrist_roll. sync_read checks only that the reply arrived, like mirror_leader's read_pos:
+        a status flag the motor reports (e.g. overload) does not stop the loop."""
+        return self.bus.sync_read(
+            data_name, "wrist_roll", normalize=False, num_retry=self.config.num_read_retries
+        )["wrist_roll"]
+
+    def _seam_write(self, data_name: str, value: int) -> None:
+        """Write to wrist_roll. Like mirror_leader, a status flag in the reply does not stop the loop."""
+        try:
+            self.bus.write(data_name, "wrist_roll", value, normalize=False)
+        except RuntimeError as e:  # the write arrived; the motor only reported a status flag
+            flag = str(e).split("[RxPacketError]")[-1].strip()
+            if flag != self._seam_flag:  # show each new flag once, not 60 times a second
+                self._seam_flag = flag
+                logger.warning(f"{self}: wrist_roll reports {flag}")
+
+    def _seam_set_mode(self, mode: int) -> None:
+        """Change wrist_roll's operating mode. The motor restarts after this EEPROM write (as in mirror_leader)."""
+        self._seam_write("Torque_Enable", 0)
+        self._seam_write("Lock", 0)
+        self._seam_write("Operating_Mode", mode)
+        self._seam_write("Lock", 1)
+        time.sleep(1.0)
+        for _ in range(30):
+            try:
+                if self.bus.ping("wrist_roll") is not None:
+                    break
+            except IndexError:  # truncated reply while the motor is still booting
+                self.bus.port_handler.is_using = False
+            time.sleep(0.1)
+        self.bus.port_handler.clearPort()
+
+    def _seam_stop_leftover(self) -> None:
+        """A run that was killed can leave wrist_roll in speed mode, still turning: stop it first."""
+        if self._seam_read("Operating_Mode") != OperatingMode.POSITION.value:
+            self._seam_write("Goal_Velocity", 0)
+            self._seam_set_mode(OperatingMode.POSITION.value)
+            logger.warning("wrist_roll was left in speed mode: stopped and put back in position mode")
+
+    def _seam_start(self) -> None:
+        """Put wrist_roll in speed mode, holding still (as mirror_leader.start_velocity)."""
+        self._seam_homing = self._seam_read("Homing_Offset")
+        self._seam_write("Goal_Velocity", 0)
+        self._seam_set_mode(OperatingMode.VELOCITY.value)
+        self._seam_write("Goal_Velocity", 0)
+        self._seam_write("Acceleration", self.config.wrist_roll_acceleration)
+        self._seam_write("Torque_Enable", 1)
+        atexit.register(self._seam_emergency_stop)
+        logger.info(f"{self}: wrist_roll in speed mode (homing {self._seam_homing}), moves along its range")
+
+    def _seam_ticks(self) -> int:
+        """wrist_roll in the homed frame. In speed mode Present_Position ignores the homing offset."""
+        return (self._seam_read("Present_Position") - self._seam_homing) % TURN
+
+    def _seam_drive(self, value: float) -> float:
+        """One step of mirror_leader's speed loop towards `value` (-100..100 along the range)."""
+        assert self.seam is not None  # only called when wrist_roll_range_file is set
+        goal = self.seam.value_to_offset(value)
+        current = self.seam.offset(self._seam_ticks())
+        speed = velocity_command(
+            goal,
+            current,
+            self.seam.span,
+            self.config.wrist_roll_kp,
+            self.config.wrist_roll_max_speed,
+            self.config.wrist_roll_deadband,
+        )
+        self._seam_write("Goal_Velocity", speed)
+        return goal / self.seam.span * 200 - 100
+
+    def _seam_stop(self) -> None:
+        """Back to position mode, holding where it is (order from mirror_leader.stop_velocity)."""
+        self._seam_write("Goal_Velocity", 0)
+        ticks = self._seam_ticks()
+        self._seam_set_mode(OperatingMode.POSITION.value)
+        # writing Goal_Position turns torque on: write the goal first; disconnect() turns torque off after
+        self._seam_write("Goal_Position", ticks)
+        logger.info(f"{self}: wrist_roll back in position mode at {ticks}")
+
+    def _seam_emergency_stop(self) -> None:
+        """Last resort when the program ends without disconnect(): stop wrist_roll from turning."""
+        if self.bus.is_connected:
+            with contextlib.suppress(Exception):
+                self._seam_write("Goal_Velocity", 0)
 
     @check_if_not_connected
     def disconnect(self):
+        if self.seam:
+            self._seam_stop()
         self.bus.disconnect(self.config.disable_torque_on_disconnect)
         for cam in self.cameras.values():
             cam.disconnect()
