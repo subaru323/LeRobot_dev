@@ -329,6 +329,7 @@ class SOFollower(Robot):
 
     def _seam_drive(self, value: float) -> float:
         """One step of mirror_leader's speed loop towards `value` (-100..100 along the range)."""
+        assert self.seam is not None  # only called when wrist_roll_range_file is set
         goal = self.seam.value_to_offset(value)
         current = self.seam.offset(self._seam_ticks())
         speed = velocity_command(
