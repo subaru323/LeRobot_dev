@@ -35,6 +35,11 @@ class SOLeaderConfig:
     # happen on failure, so the steady-state read cost is unchanged.
     num_read_retries: int = 2
 
+    # wrist_roll whose range crosses the 4095/0 seam (docs/LOG.md P-004). Set this to the range file
+    # (dev_calibration/joint5_maxmin.json) to read it along its range like dev_scripts/mirror_leader.py:
+    # wrist_roll.pos is then -100 (MIN) .. 100 (MAX). Use it together with the follower's setting.
+    wrist_roll_range_file: str | None = None
+
 
 @TeleoperatorConfig.register_subclass("so101_leader")
 @TeleoperatorConfig.register_subclass("so100_leader")

@@ -52,6 +52,16 @@ class SOFollowerConfig:
     # failure, so the steady-state read cost is unchanged.
     num_read_retries: int = 2
 
+    # wrist_roll whose range crosses the 4095/0 seam (docs/LOG.md P-004). Set this to the range file
+    # (dev_calibration/joint5_maxmin.json) to drive it like dev_scripts/mirror_leader.py: speed mode along
+    # the range. wrist_roll.pos is then -100 (MIN) .. 100 (MAX) along the range. Use the same setting when
+    # recording and when running a policy. None keeps the standard position control.
+    wrist_roll_range_file: str | None = None
+    wrist_roll_kp: float = 6.0  # speed per tick of error (same as the team app's mirror)
+    wrist_roll_max_speed: int = 3000
+    wrist_roll_deadband: int = 8  # stop within this many ticks of the goal
+    wrist_roll_acceleration: int = 50
+
 
 @RobotConfig.register_subclass("so101_follower")
 @RobotConfig.register_subclass("so100_follower")
