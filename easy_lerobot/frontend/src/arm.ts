@@ -16,8 +16,8 @@ type Connection = { url: string; password: string };
 
 const URL_KEY = "easy_lerobot.arm_url";
 const PASSWORD_KEY = "easy_lerobot.arm_password";
-// Where the arm machine is reached when no other address was entered (an SSH tunnel, or arm_api.py on this PC).
-const DEFAULT_URL = "http://127.0.0.1:8600";
+// The Raspberry Pi (`tailscale serve`), used when no other address was entered. Only devices in the tailnet reach it.
+const DEFAULT_URL = "https://lerobot-pi.tail98a754.ts.net";
 const REQUEST_TIMEOUT_MS = 3000;
 const CONNECT_TIMEOUT_MS = 60000; // the browser may first ask the user to allow local connections
 const STOP_TIMEOUT_MS = 10000; // the mirror gets 5 s to clean up
@@ -67,7 +67,7 @@ async function request(to: Connection, path: string, init: RequestInit = {}, tim
     });
     body = await response.json();
   } catch {
-    throw new Error("アームの機械と通信できません。");
+    throw new Error("アームの機械と通信できません。Tailscale がオンか確認してください。");
   }
   if (!response.ok) throw new Error(body.message || "操作できませんでした。");
   return body;
