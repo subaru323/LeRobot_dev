@@ -61,6 +61,9 @@ class SOFollowerConfig:
     wrist_roll_max_speed: int = 3000
     wrist_roll_deadband: int = 8  # stop within this many ticks of the goal
     wrist_roll_acceleration: int = 50
+    # no command for this long (lerobot-record sends none while it saves an episode): stop wrist_roll,
+    # which in speed mode would otherwise keep its last speed
+    wrist_roll_stop_after_s: float = 0.3
 
 
 @RobotConfig.register_subclass("so101_follower")

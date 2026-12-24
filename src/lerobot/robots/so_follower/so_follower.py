@@ -17,6 +17,7 @@
 import atexit
 import contextlib
 import logging
+import threading
 import time
 from functools import cached_property
 
@@ -90,6 +91,12 @@ class SOFollower(Robot):
         self.seam = SeamRange(config.wrist_roll_range_file, "F") if config.wrist_roll_range_file else None
         self._seam_homing = 0
         self._seam_flag = ""
+        # a watchdog thread stops wrist_roll when commands pause; it and the control loop share the bus
+        self._seam_lock = threading.Lock()
+        self._seam_last_drive = 0.0
+        self._seam_moving = False
+        self._seam_watch_end = threading.Event()
+        self._seam_watchdog: threading.Thread | None = None
 
     @property
     def _motors_ft(self) -> dict[str, type]:
@@ -216,10 +223,11 @@ class SOFollower(Robot):
     def get_observation(self) -> RobotObservation:
         # Read arm position
         start = time.perf_counter()
-        obs_dict = self.bus.sync_read("Present_Position", num_retry=self.config.num_read_retries)
-        obs_dict = {f"{motor}.pos": val for motor, val in obs_dict.items()}
-        if self.seam:
-            obs_dict["wrist_roll.pos"] = self.seam.to_value(self._seam_ticks())
+        with self._seam_lock:
+            obs_dict = self.bus.sync_read("Present_Position", num_retry=self.config.num_read_retries)
+            obs_dict = {f"{motor}.pos": val for motor, val in obs_dict.items()}
+            if self.seam:
+                obs_dict["wrist_roll.pos"] = self.seam.to_value(self._seam_ticks())
         dt_ms = (time.perf_counter() - start) * 1e3
         logger.debug(f"{self} read state: {dt_ms:.1f}ms")
 
@@ -258,18 +266,19 @@ class SOFollower(Robot):
         # wrist_roll in speed mode is driven by _seam_drive, not by Goal_Position
         seam_goal = goal_pos.pop("wrist_roll", None) if self.seam else None
 
-        # Cap goal position when too far away from present position.
-        # /!\ Slower fps expected due to reading from the follower.
-        if self.config.max_relative_target is not None:
-            present_pos = self.bus.sync_read("Present_Position", num_retry=self.config.num_read_retries)
-            goal_present_pos = {key: (g_pos, present_pos[key]) for key, g_pos in goal_pos.items()}
-            goal_pos = ensure_safe_goal_position(goal_present_pos, self.config.max_relative_target)
+        with self._seam_lock:
+            # Cap goal position when too far away from present position.
+            # /!\ Slower fps expected due to reading from the follower.
+            if self.config.max_relative_target is not None:
+                present_pos = self.bus.sync_read("Present_Position", num_retry=self.config.num_read_retries)
+                goal_present_pos = {key: (g_pos, present_pos[key]) for key, g_pos in goal_pos.items()}
+                goal_pos = ensure_safe_goal_position(goal_present_pos, self.config.max_relative_target)
 
-        # Send goal position to the arm
-        self.bus.sync_write("Goal_Position", goal_pos)
-        sent = dict(goal_pos)
-        if seam_goal is not None:
-            sent["wrist_roll"] = self._seam_drive(seam_goal)
+            # Send goal position to the arm
+            self.bus.sync_write("Goal_Position", goal_pos)
+            sent = dict(goal_pos)
+            if seam_goal is not None:
+                sent["wrist_roll"] = self._seam_drive(seam_goal)
         return {f"{motor}.pos": sent[motor] for motor in self.bus.motors if motor in sent}
 
     def _seam_read(self, data_name: str) -> int:
@@ -296,6 +305,11 @@ class SOFollower(Robot):
         self._seam_write("Operating_Mode", mode)
         self._seam_write("Lock", 1)
         time.sleep(1.0)
+        self._seam_wait_ready()
+
+    def _seam_wait_ready(self) -> None:
+        """Wait (up to 3 s) until wrist_roll answers a ping. It restarts after a mode change, and on a low
+        5 V supply a voltage dip (e.g. all joints switching torque on at once) can restart it too."""
         for _ in range(30):
             try:
                 if self.bus.ping("wrist_roll") is not None:
@@ -314,6 +328,7 @@ class SOFollower(Robot):
 
     def _seam_start(self) -> None:
         """Put wrist_roll in speed mode, holding still (as mirror_leader.start_velocity)."""
+        self._seam_wait_ready()  # configure() just switched torque on for every joint
         self._seam_homing = self._seam_read("Homing_Offset")
         self._seam_write("Goal_Velocity", 0)
         self._seam_set_mode(OperatingMode.VELOCITY.value)
@@ -321,6 +336,11 @@ class SOFollower(Robot):
         self._seam_write("Acceleration", self.config.wrist_roll_acceleration)
         self._seam_write("Torque_Enable", 1)
         atexit.register(self._seam_emergency_stop)
+        self._seam_watch_end.clear()
+        self._seam_watchdog = threading.Thread(
+            target=self._seam_watch, name="wrist_roll watchdog", daemon=True
+        )
+        self._seam_watchdog.start()
         logger.info(f"{self}: wrist_roll in speed mode (homing {self._seam_homing}), moves along its range")
 
     def _seam_ticks(self) -> int:
@@ -341,10 +361,35 @@ class SOFollower(Robot):
             self.config.wrist_roll_deadband,
         )
         self._seam_write("Goal_Velocity", speed)
+        self._seam_last_drive = time.monotonic()
+        self._seam_moving = speed != 0
         return goal / self.seam.span * 200 - 100
+
+    def _seam_watch(self) -> None:
+        """Watchdog thread: stop wrist_roll when no command came for wrist_roll_stop_after_s.
+
+        In speed mode the motor keeps its last speed. lerobot-record sends no command while it saves an
+        episode or finishes the dataset, so without this the wrist could keep turning during those pauses.
+        """
+        while not self._seam_watch_end.wait(0.05):
+            with self._seam_lock:
+                idle = time.monotonic() - self._seam_last_drive
+                if not self._seam_moving or idle < self.config.wrist_roll_stop_after_s:
+                    continue
+                self._seam_moving = False  # one try: a bus that fails here fails in the control loop too
+                try:
+                    self._seam_write("Goal_Velocity", 0)
+                except Exception as e:  # the control loop reports bus errors itself; keep watching
+                    logger.warning(f"{self}: wrist_roll watchdog could not stop it: {e}")
+                    continue
+                logger.info(f"{self}: wrist_roll stopped, no command for {idle:.1f} s")
 
     def _seam_stop(self) -> None:
         """Back to position mode, holding where it is (order from mirror_leader.stop_velocity)."""
+        # Ctrl+C can land in the middle of a bus transfer and leave the port marked busy, so the stop
+        # below would fail and leave the wrist in speed mode (P-006): free the port first, as _seam_set_mode does
+        self.bus.port_handler.is_using = False
+        self.bus.port_handler.clearPort()
         self._seam_write("Goal_Velocity", 0)
         ticks = self._seam_ticks()
         self._seam_set_mode(OperatingMode.POSITION.value)
@@ -361,6 +406,10 @@ class SOFollower(Robot):
     @check_if_not_connected
     def disconnect(self):
         if self.seam:
+            self._seam_watch_end.set()  # end the watchdog first: _seam_stop uses the bus alone
+            if self._seam_watchdog is not None:
+                self._seam_watchdog.join()
+                self._seam_watchdog = None
             self._seam_stop()
         self.bus.disconnect(self.config.disable_torque_on_disconnect)
         for cam in self.cameras.values():
