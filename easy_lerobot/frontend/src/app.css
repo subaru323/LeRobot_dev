@@ -35,6 +35,10 @@ a { color: inherit; }
 .brand-mark { display: grid; width: 30px; height: 30px; place-items: center; border-radius: 9px; color: #fff; background: var(--green); font-size: 17px; }
 .demo-label, .sample-badge { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; border: 1px solid #e3d5ae; border-radius: 999px; padding: 5px 10px; color: #674b0a; background: #fff8e6; font-size: 12px; font-weight: 700; }
 .demo-label > span, .sample-badge > span { color: #bd8310; font-size: 9px; }
+.live-badge { border-color: #b9d8c4; color: #176337; background: var(--green-soft); }
+.live-badge > span { color: var(--green); }
+.arm-connection summary { font-weight: 650; cursor: pointer; }
+.arm-connection form { display: grid; gap: 12px; margin-top: 14px; }
 .page-header { margin-bottom: 18px; }
 .back-button { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 2px; border: 0; color: var(--muted); background: transparent; font-weight: 600; cursor: pointer; }
 .back-button:hover { color: var(--ink); }
@@ -77,6 +81,7 @@ h2 { margin: 0; font-size: 18px; line-height: 1.35; letter-spacing: -.02em; }
 .alert strong { font-size: 14px; }
 .alert p { margin: 3px 0 0; font-size: 12px; line-height: 1.5; }
 .mirror-control { padding: 18px; }
+.mirror-stop, .mirror-start { width: 100%; }
 .mirror-stop { min-height: 152px; margin-top: 12px; font-size: 25px; }
 .mirror-start { min-height: 88px; margin-top: 12px; font-size: 20px; }
 .button { display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 48px; border: 1px solid transparent; border-radius: 9px; padding: 11px 16px; font-weight: 700; line-height: 1.25; cursor: pointer; transition: filter .15s, background-color .15s, border-color .15s; }

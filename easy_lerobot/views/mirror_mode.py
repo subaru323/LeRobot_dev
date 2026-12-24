@@ -1,59 +1,25 @@
-import json
-import subprocess
-import sys
-from pathlib import Path
-
 import streamlit as st
 
-from core import align, logs, procs
+from core import align, mirror, procs
 from core.hardware import arm_ports, present_ports
 from core.help import help_button
 from core.ui import test_mode, test_mode_badge
 
-APP_DIR = Path(__file__).resolve().parents[1]
-REPO_DIR = APP_DIR.parent
-MIRROR_SCRIPT = REPO_DIR / "dev_scripts" / "mirror_leader.py"
-FAKE_MIRROR = APP_DIR / "core" / "fake_mirror.py"
-MIRROR_LOG = logs.path("mirror")  # kept across runs and restarts (core/logs.py)
 MOTOR_IDS = ["1", "2", "3", "4", "5", "6"]
-# Same as the "Mirror L -> F" launch config: joint 5 (wrist_roll) moves through the 4095/0 seam, so it is
-# range-mapped and driven in speed mode (see docs/LOG.md P-004). --monitor-hz 0 prints one goal line per
-# second instead of a carriage-return live display, which would grow the log as a single endless line.
-# The follower is always moved slowly to the leader pose first (core/align.py).
-MIRROR_OPTIONS = [
-    *align.ALIGN_FLAGS,
-    *align.JOINT5_FLAGS,
-    "--vel-max", "3000", "--vel-kp", "6",
-    "--monitor-hz", "0",
-]
 
 test = test_mode()
 LEADER_PORT, FOLLOWER_PORT = arm_ports()  # detected on the Pi; fixed COM ports on Windows
 
 
 def follower_torque(action: str) -> dict:
-    """Run core.follower_torque in a separate process and return its JSON result."""
+    """Read or switch the follower's torque and return the JSON result of core.follower_torque."""
     if test:
         # Fake motors: remember the switch in the session instead of touching the bus.
         if action != "status":
             st.session_state["fake_torque"] = action == "on"
         on = st.session_state.get("fake_torque", False)
         return {"ok": True, "torque": {i: on for i in MOTOR_IDS}, "errors": {}}
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "core.follower_torque", action, "--port", FOLLOWER_PORT],
-            cwd=APP_DIR,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=15,
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "torque": {}, "errors": {"timeout": "no answer within 15 s"}}
-    try:
-        return json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return {"ok": False, "torque": {}, "errors": {"process": (proc.stderr or proc.stdout).strip()[-500:]}}
+    return mirror.follower_torque(action, FOLLOWER_PORT)
 
 
 def refresh():
@@ -88,13 +54,7 @@ def start_mirror():
     st.session_state["mirror_started_here"] = True  # show this run's result, not an old one
     if test:
         st.session_state["fake_torque"] = True  # mirror_leader enables the follower's torque
-    procs.start(
-        "mirror",
-        [str(FAKE_MIRROR)] if test else
-        [str(MIRROR_SCRIPT), "--leader-port", LEADER_PORT, "--follower-port", FOLLOWER_PORT, *MIRROR_OPTIONS],
-        cwd=REPO_DIR,
-        log_path=MIRROR_LOG,
-    )
+    mirror.start(LEADER_PORT, FOLLOWER_PORT, test)
 
 
 def stop_mirror():
@@ -102,22 +62,7 @@ def stop_mirror():
 
 
 def mirror_error_message() -> str:
-    """Turn the last line mirror_leader printed into a message for the user."""
-    try:
-        lines = [line.strip() for line in MIRROR_LOG.read_text(encoding="utf-8").splitlines() if line.strip()]
-    except FileNotFoundError:
-        lines = []
-    last = lines[-1] if lines else ""
-    # Windows quotes the port ('COM19'); Linux pyserial writes "could not open port /dev/ttyACM0: ...".
-    if any(f in last for f in (f"'{LEADER_PORT}'", f"open {LEADER_PORT}", f"port {LEADER_PORT}:")):
-        return f"リーダー（{LEADER_PORT}）に接続できませんでした。"
-    if any(f in last for f in (f"'{FOLLOWER_PORT}'", f"open {FOLLOWER_PORT}", f"port {FOLLOWER_PORT}:")):
-        return f"フォロワー（{FOLLOWER_PORT}）に接続できませんでした。"
-    if last.startswith("no response from"):
-        return f"応答しないモーターがあります: {last.removeprefix('no response from').strip()}"
-    if "poses differ too much" in last:
-        return "リーダーとフォロワーの姿勢が違いすぎます。同じ姿勢にしてから開始してください。"
-    return f"ミラーが止まりました: {last}"
+    return mirror.error_message(LEADER_PORT, FOLLOWER_PORT)
 
 
 def port_badge(role: str, port: str, present: bool):

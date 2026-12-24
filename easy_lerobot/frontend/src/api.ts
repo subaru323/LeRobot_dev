@@ -1,3 +1,5 @@
+import { armStart, armStatus, armStop, armTorque, isLive } from "./arm";
+
 export type MirrorState =
   | "disconnected"
   | "stopped"
@@ -27,6 +29,10 @@ export type RecordSettings = {
 };
 
 export type Status = {
+  live: boolean; // true: a real arm answers, false: sample data
+  armTest: boolean; // the arm machine runs without arms (arm_api.py --demo)
+  mine: boolean; // this screen started the running mirror
+  recordBusy: boolean; // the arm machine is recording
   piConnected: boolean;
   leaderConnected: boolean;
   followerConnected: boolean;
@@ -85,6 +91,10 @@ export const DEMO_SCENARIOS: { value: DemoScenario; label: string }[] = [
 ];
 
 const initialStatus: Status = {
+  live: false,
+  armTest: false,
+  mine: true,
+  recordBusy: false,
   piConnected: true,
   leaderConnected: true,
   followerConnected: true,
@@ -127,8 +137,44 @@ function isRecordingBusy(value: RecordingState) {
   return ["preparing", "recording", "reset", "redo", "saving"].includes(value);
 }
 
-export async function getStatus(): Promise<Status> {
-  return copy(status);
+// The arm machine stops an abandoned mirror after 5 s and gives it 5 s to clean up.
+const LOST_AFTER_MS = 12000;
+let liveStatus: Status | null = null;
+let lastAnswerAt = 0;
+let actionError = "";
+
+/** `hold`: the mirror screen is open, so a mirror started here may go on. */
+export async function getStatus(hold = false): Promise<Status> {
+  if (!isLive()) {
+    liveStatus = null;
+    actionError = "";
+    return copy(status);
+  }
+  const base = liveStatus ?? { ...copy(initialStatus), live: true, mirror: "disconnected" as const, mine: false };
+  try {
+    const arm = await armStatus(hold);
+    lastAnswerAt = Date.now();
+    const { test, message, ...rest } = arm;
+    liveStatus = { ...base, ...rest, armTest: test, piConnected: true, message: actionError || message };
+  } catch (error) {
+    // Keep showing the last known state, with the stop button, until the mirror has surely stopped by itself.
+    const lost = Date.now() - lastAnswerAt > LOST_AFTER_MS;
+    liveStatus = { ...base, piConnected: false, mirror: lost ? "disconnected" : base.mirror, message: errorText(error) };
+  }
+  return copy(liveStatus);
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function liveAction(action: () => Promise<unknown>, failed = ""): Promise<void> {
+  actionError = "";
+  try {
+    await action();
+  } catch (error) {
+    actionError = failed + errorText(error);
+  }
 }
 
 export function getDemoScenario(): DemoScenario {
@@ -220,6 +266,7 @@ export async function setDemoScenario(scenario: DemoScenario): Promise<void> {
 }
 
 export async function startMirror(): Promise<void> {
+  if (isLive()) return liveAction(armStart);
   if (!status.piConnected || !status.leaderConnected || !status.followerConnected) return;
   if (isRecordingBusy(status.recording) || isMirrorBusy(status.mirror)) return;
   selectedScenario = "ready";
@@ -230,6 +277,7 @@ export async function startMirror(): Promise<void> {
 }
 
 export async function stopMirror(): Promise<void> {
+  if (isLive()) return liveAction(armStop, "停止を確認できません。危ないときはアームの電源を切ってください。");
   if (!isMirrorBusy(status.mirror)) return;
   selectedScenario = "ready";
   clearTimeout(mirrorTimer);
@@ -240,6 +288,7 @@ export async function stopMirror(): Promise<void> {
 }
 
 export async function setTorque(on: boolean): Promise<void> {
+  if (isLive()) return liveAction(() => armTorque(on));
   if (!status.piConnected || !status.followerConnected) return;
   if (isMirrorBusy(status.mirror) || isRecordingBusy(status.recording)) return;
   selectedScenario = "ready";
@@ -256,6 +305,7 @@ export async function updateRecordSettings(settings: Partial<RecordSettings>): P
 }
 
 export async function startRecording(): Promise<void> {
+  if (isLive()) return; // recording is not connected to the arms yet
   if (!status.piConnected || !status.leaderConnected || !status.followerConnected) return;
   if (isMirrorBusy(status.mirror) || isRecordingBusy(status.recording)) return;
   selectedScenario = "ready";
@@ -304,6 +354,7 @@ export async function stopRecording(): Promise<void> {
 }
 
 export async function startTraining(): Promise<void> {
+  if (isLive()) return; // training is not connected yet
   if (status.completedEpisodes < status.targetEpisodes || status.training === "training" || status.training === "trained") return;
   selectedScenario = "ready";
   status = { ...status, training: "training", trainingStep: 0, message: "" };

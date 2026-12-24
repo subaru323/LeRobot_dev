@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { connectArm, disconnectArm, isLive, savedUrl } from "./arm";
 import {
   DEMO_SCENARIOS,
   finishEpisode,
@@ -20,9 +21,18 @@ import {
   type Status,
 } from "./api";
 
-function useStatus() {
+function useStatus(path: string) {
   const [status, setStatus] = useState<Status | null>(null);
-  const refresh = useCallback(async () => setStatus(await getStatus()), []);
+  const asked = useRef(0);
+  const shown = useRef(0);
+  const onMirror = path === "/mirror";
+  const refresh = useCallback(async () => {
+    const turn = ++asked.current;
+    const next = await getStatus(onMirror);
+    if (turn < shown.current) return; // a slow answer must not hide a newer one
+    shown.current = turn;
+    setStatus(next);
+  }, [onMirror]);
 
   useEffect(() => {
     void refresh();
@@ -63,6 +73,44 @@ function AppLink({ to, go, children, className = "" }: {
   }}>{children}</a>;
 }
 
+function ArmConnection({ status, refresh }: { status: Status; refresh: () => Promise<void> }) {
+  const [url, setUrl] = useState(savedUrl);
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const connect = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await connectArm(url, password);
+      setPassword("");
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (status.live) return <section className="card arm-connection">
+    <div className="section-heading"><div><p className="eyebrow">ARM</p><h2>アームの機械</h2></div>
+      <span className={`status-pill ${status.piConnected ? "pill-ready" : "pill-error"}`}>{status.piConnected ? "つながっています" : "通信できません"}</span></div>
+    <p className="help-copy">{savedUrl()}</p>
+    <button className="button button-secondary full-width" onClick={() => { disconnectArm(); void refresh(); }}>切り離して見本に戻る</button>
+  </section>;
+
+  return <details className="card arm-connection">
+    <summary>本物のアームにつなぐ</summary>
+    <form onSubmit={(event) => void connect(event)}>
+      <label className="field"><span>アームの機械のアドレス</span><input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://" autoCapitalize="none" autoCorrect="off" /></label>
+      <label className="field"><span>パスワード</span><input type="password" required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" /></label>
+      {error && <p className="alert-inline" role="alert">{error}</p>}
+      <button className="button button-primary full-width" disabled={busy}>{busy ? "つないでいます…" : "つなぐ"}</button>
+    </form>
+  </details>;
+}
+
 function DemoControls({ refresh }: { refresh: () => Promise<void> }) {
   const [scenario, setScenario] = useState<DemoScenario>(() => getDemoScenario());
   useEffect(() => {
@@ -75,6 +123,7 @@ function DemoControls({ refresh }: { refresh: () => Promise<void> }) {
     await refresh();
   };
 
+  if (isLive()) return null;
   return <details className="demo-controls">
     <summary>見本の状態を選ぶ</summary>
     <label htmlFor="demo-scenario">画面の見本状態</label>
@@ -86,6 +135,7 @@ function DemoControls({ refresh }: { refresh: () => Promise<void> }) {
 }
 
 function SampleBadge() {
+  if (isLive()) return <span className="sample-badge live-badge"><span aria-hidden="true">●</span> 接続中</span>;
   return <span className="sample-badge"><span aria-hidden="true">●</span> 見本</span>;
 }
 
@@ -100,7 +150,7 @@ function OfflineBanner({ status }: { status: Status }) {
   if (status.piConnected) return null;
   return <div className="alert alert-error" role="alert">
     <span className="alert-icon" aria-hidden="true">!</span>
-    <div><strong>ラズパイと通信できません</strong><p>接続が戻るまで操作は受け付けられません。画面の表示は見本です。</p></div>
+    <div><strong>ラズパイと通信できません</strong><p>{status.live ? "動いていたミラーは、数秒で自動で止まります。危ないときはアームの電源を切ってください。" : "接続が戻るまで操作は受け付けられません。画面の表示は見本です。"}</p></div>
   </div>;
 }
 
@@ -150,8 +200,9 @@ function HomePage({ status, go, refresh }: { status: Status; go: (path: string) 
         <DeviceState label="リーダー" connected={status.leaderConnected && status.piConnected} />
         <DeviceState label="フォロワー" connected={status.followerConnected && status.piConnected} />
       </div>
-      <p className="help-copy">実機への接続状態は見本です。接続がそろうとミラーと録画を開始できます。</p>
+      <p className="help-copy">{status.live ? "2 台の接続がそろうと、ミラーを開始できます。" : "実機への接続状態は見本です。接続がそろうとミラーと録画を開始できます。"}</p>
     </section>
+    <ArmConnection status={status} refresh={refresh} />
 
     <section className="mode-grid" aria-label="操作モード">
       <AppLink to="/mirror" go={go} className="mode-card">
@@ -177,7 +228,7 @@ function HomePage({ status, go, refresh }: { status: Status; go: (path: string) 
 function MirrorPage({ status, go, refresh }: { status: Status; go: (path: string) => void; refresh: () => Promise<void> }) {
   const connected = status.piConnected && status.leaderConnected && status.followerConnected;
   const busy = status.mirror === "starting" || status.mirror === "running" || status.mirror === "stopping";
-  const canStart = connected && !busy && !["preparing", "recording", "reset", "redo", "saving"].includes(status.recording);
+  const canStart = connected && !busy && !status.recordBusy && !["preparing", "recording", "reset", "redo", "saving"].includes(status.recording);
   const canStop = status.mirror === "starting" || status.mirror === "running";
 
   return <>
@@ -191,7 +242,10 @@ function MirrorPage({ status, go, refresh }: { status: Status; go: (path: string
     <section className="mirror-control card">
       <div className="section-heading"><div><p className="eyebrow">MIRROR CONTROL</p><h2>ミラー操作</h2></div>
         <span className={`status-pill ${status.mirror === "running" ? "pill-active" : status.mirror === "error" ? "pill-error" : "pill-muted"}`} aria-live="polite">{mirrorLabel(status.mirror)}</span></div>
-      {status.mirror === "error" && <p className="alert-inline">{status.message || "ミラーでエラーが発生しました。"}</p>}
+      {status.mirror === "error" ? <p className="alert-inline">{status.message || "ミラーでエラーが発生しました。"}</p> :
+        status.live && status.message && <p className="alert-inline" role="alert">{status.message}</p>}
+      {status.recordBusy && <p className="help-copy">アームの機械で録画中です。録画が終わると開始できます。</p>}
+      {status.live && !busy && <p className="help-copy">開始すると、フォロワーがリーダーの姿勢までゆっくり動きます。周りを空けてください。この画面を離れるか、スマホの画面が消えると、数秒で自動で止まります。</p>}
       {status.recording !== "idle" && status.recording !== "complete" && status.recording !== "error" && <p className="help-copy">録画中はミラーを開始できません。</p>}
       {status.mirror === "starting" && <p className="state-note" aria-live="polite"><span className="spinner" /> フォロワーへ接続しています。停止は押せます。</p>}
       {status.mirror === "stopping" && <p className="state-note" aria-live="polite"><span className="spinner" /> 停止を確認しています。</p>}
@@ -202,7 +256,7 @@ function MirrorPage({ status, go, refresh }: { status: Status; go: (path: string
 
     <section className="card torque-card">
       <div className="torque-copy"><p className="eyebrow">FOLLOWER</p><h2>フォロワーのトルク</h2><p>ON は腕を保持します。OFF にすると腕が落ちることがあります。</p></div>
-      <label className="switch-label"><span>{status.torqueOn ? "ON" : "OFF"}</span><input type="checkbox" role="switch" checked={status.torqueOn} disabled={!status.piConnected || !status.followerConnected || busy || ["preparing", "recording", "reset", "redo", "saving"].includes(status.recording)} onChange={(event) => { const on = event.currentTarget.checked; void (async () => { await setTorque(on); await refresh(); })(); }} /><span className="switch-track" aria-hidden="true" /></label>
+      <label className="switch-label"><span>{status.torqueOn ? "ON" : "OFF"}</span><input type="checkbox" role="switch" checked={status.torqueOn} disabled={!status.piConnected || !status.followerConnected || busy || status.recordBusy || ["preparing", "recording", "reset", "redo", "saving"].includes(status.recording)} onChange={(event) => { const on = event.currentTarget.checked; void (async () => { await setTorque(on); await refresh(); })(); }} /><span className="switch-track" aria-hidden="true" /></label>
     </section>
     <DemoControls refresh={refresh} />
   </>;
@@ -222,6 +276,7 @@ function LearnPage({ status, go, refresh }: { status: Status; go: (path: string)
   return <>
     <Header title="学習の進み具合" go={go} />
     <OfflineBanner status={status} />
+    {status.live && <p className="alert-inline">学習は、まだ本物につながっていません。</p>}
     <p className="page-intro">録画 → 学習 → 実行の順に進みます。前の段階が終わると次の操作が開きます。</p>
     <div className="step-list">
       {steps.map((step, index) => <section className={`card step-card ${step.complete ? "step-complete" : ""}`} key={step.number}>
@@ -242,7 +297,7 @@ function LearnPage({ status, go, refresh }: { status: Status; go: (path: string)
 
 function RecordPage({ status, go, refresh }: { status: Status; go: (path: string) => void; refresh: () => Promise<void> }) {
   const busy = ["preparing", "recording", "reset", "redo", "saving"].includes(status.recording);
-  const available = status.piConnected && status.leaderConnected && status.followerConnected;
+  const available = !status.live && status.piConnected && status.leaderConnected && status.followerConnected;
   const setField = async <K extends keyof Status["settings"]>(key: K, value: Status["settings"][K]) => {
     await updateRecordSettings({ [key]: value });
     await refresh();
@@ -252,6 +307,7 @@ function RecordPage({ status, go, refresh }: { status: Status; go: (path: string
   return <>
     <Header title="録画" go={go} />
     <OfflineBanner status={status} />
+    {status.live && <p className="alert-inline">録画は、まだ本物につながっていません。今は開始できません。</p>}
     <section className="card record-settings">
       <div className="section-heading"><div><p className="eyebrow">RECORD SETUP</p><h2>録画の設定</h2></div><span className={`status-pill ${busy ? "pill-active" : "pill-muted"}`}>{recordLabel(status.recording)}</span></div>
       <label className="field"><span>タスクの説明</span><textarea rows={2} value={status.settings.task} disabled={busy} onChange={(event) => void setField("task", event.target.value)} placeholder="例: Pick the red cube and put it in the box" /></label>
@@ -283,15 +339,25 @@ function RecordPage({ status, go, refresh }: { status: Status; go: (path: string
       {!busy ? <button className="button button-primary record-start" disabled={!available || status.mirror === "starting" || status.mirror === "running" || status.mirror === "stopping"} onClick={async () => { await startRecording(); await refresh(); }}><span aria-hidden="true">●</span> 録画を開始</button> :
         <button className="button button-stop record-stop" disabled={status.recording === "saving"} onClick={async () => { await stopRecording(); await refresh(); }}><span aria-hidden="true">■</span> 録画を終了</button>}
     </div>
-    {!available && <p className="help-copy">リーダーとフォロワーの接続がそろうと開始できます。</p>}
+    {!available && !status.live && <p className="help-copy">リーダーとフォロワーの接続がそろうと開始できます。</p>}
     {status.mirror === "running" && <p className="help-copy">ミラー中は録画を開始できません。ミラー画面で停止してください。</p>}
     <DemoControls refresh={refresh} />
   </>;
 }
 
 export default function App() {
-  const { status, refresh } = useStatus();
   const { path, go } = usePath();
+  const { status, refresh } = useStatus(path);
+
+  // Leaving the mirror screen (back button, link or the browser's back) stops the mirror it was showing.
+  const previousPath = useRef(path);
+  useEffect(() => {
+    const left = previousPath.current === "/mirror" && path !== "/mirror";
+    previousPath.current = path;
+    if (left && status?.mine && (status.mirror === "starting" || status.mirror === "running")) {
+      void stopMirror().then(refresh);
+    }
+  }, [path, status, refresh]);
 
   if (!status) return <main className="app-shell"><p className="loading">画面を準備しています…</p></main>;
 
@@ -302,8 +368,8 @@ export default function App() {
   else page = <HomePage status={status} go={go} refresh={refresh} />;
 
   return <main className="app-shell">
-    <div className="topbar"><AppLink to="/" go={go} className="wordmark"><span className="brand-mark" aria-hidden="true">L</span><span>easy_lerobot</span></AppLink><span className="demo-label"><span aria-hidden="true">●</span> 見本データ</span></div>
+    <div className="topbar"><AppLink to="/" go={go} className="wordmark"><span className="brand-mark" aria-hidden="true">L</span><span>easy_lerobot</span></AppLink><span className={`demo-label ${status.live ? "live-badge" : ""}`}><span aria-hidden="true">●</span> {!status.live ? "見本データ" : status.armTest ? "模擬のアーム" : "本物のアーム"}</span></div>
     {page}
-    <footer className="footer-note">SO-101 操作画面の見本 · アームやカメラには接続していません</footer>
+    <footer className="footer-note">{!status.live ? "SO-101 操作画面の見本 · アームやカメラには接続していません" : status.armTest ? "SO-101 操作画面 · 模擬のアームにつながっています" : "SO-101 操作画面 · 本物のアームが動きます"}</footer>
   </main>;
 }
