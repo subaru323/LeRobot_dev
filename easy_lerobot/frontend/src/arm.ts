@@ -16,7 +16,10 @@ type Connection = { url: string; password: string };
 
 const URL_KEY = "easy_lerobot.arm_url";
 const PASSWORD_KEY = "easy_lerobot.arm_password";
+// Where the arm machine is reached when no other address was entered (an SSH tunnel, or arm_api.py on this PC).
+const DEFAULT_URL = "http://127.0.0.1:8600";
 const REQUEST_TIMEOUT_MS = 3000;
+const CONNECT_TIMEOUT_MS = 60000; // the browser may first ask the user to allow local connections
 const STOP_TIMEOUT_MS = 10000; // the mirror gets 5 s to clean up
 const TORQUE_TIMEOUT_MS = 90000; // switching on first moves the follower slowly to the leader pose
 
@@ -37,7 +40,7 @@ export function isLive(): boolean {
 }
 
 export function savedUrl(): string {
-  return localStorage.getItem(URL_KEY) ?? "";
+  return localStorage.getItem(URL_KEY) ?? DEFAULT_URL;
 }
 
 function normalizeUrl(text: string): string {
@@ -72,7 +75,7 @@ async function request(to: Connection, path: string, init: RequestInit = {}, tim
 
 export async function connectArm(url: string, password: string): Promise<void> {
   const next = { url: normalizeUrl(url), password };
-  await request(next, "/api/status");
+  await request(next, "/api/status", {}, CONNECT_TIMEOUT_MS);
   localStorage.setItem(URL_KEY, next.url);
   sessionStorage.setItem(PASSWORD_KEY, password);
   connection = next;

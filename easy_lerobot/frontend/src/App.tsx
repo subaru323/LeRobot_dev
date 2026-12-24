@@ -103,8 +103,11 @@ function ArmConnection({ status, refresh }: { status: Status; refresh: () => Pro
   return <details className="card arm-connection">
     <summary>本物のアームにつなぐ</summary>
     <form onSubmit={(event) => void connect(event)}>
-      <label className="field"><span>アームの機械のアドレス</span><input type="url" required value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://" autoCapitalize="none" autoCorrect="off" /></label>
-      <label className="field"><span>パスワード</span><input type="password" required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="off" /></label>
+      <label className="field"><span>パスワード</span><input type="password" required value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" /></label>
+      <details className="arm-address"><summary>接続先を変える</summary>
+        <label className="field"><span>アームの機械のアドレス</span><input type="text" inputMode="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://" autoCapitalize="none" autoCorrect="off" /></label>
+      </details>
+      {busy && <p className="help-copy" role="status">ブラウザが接続の許可を求めたら「許可」を押してください。</p>}
       {error && <p className="alert-inline" role="alert">{error}</p>}
       <button className="button button-primary full-width" disabled={busy}>{busy ? "つないでいます…" : "つなぐ"}</button>
     </form>

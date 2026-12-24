@@ -38,6 +38,8 @@ a { color: inherit; }
 .live-badge { border-color: #b9d8c4; color: #176337; background: var(--green-soft); }
 .live-badge > span { color: var(--green); }
 .arm-connection summary { font-weight: 650; cursor: pointer; }
+.arm-connection .arm-address summary { color: #59636d; font-size: 14px; font-weight: 500; }
+.arm-connection .arm-address .field { margin-top: 10px; }
 .arm-connection form { display: grid; gap: 12px; margin-top: 14px; }
 .page-header { margin-bottom: 18px; }
 .back-button { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 2px; border: 0; color: var(--muted); background: transparent; font-weight: 600; cursor: pointer; }
