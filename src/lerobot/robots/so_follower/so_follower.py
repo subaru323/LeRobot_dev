@@ -305,6 +305,11 @@ class SOFollower(Robot):
         self._seam_write("Operating_Mode", mode)
         self._seam_write("Lock", 1)
         time.sleep(1.0)
+        self._seam_wait_ready()
+
+    def _seam_wait_ready(self) -> None:
+        """Wait (up to 3 s) until wrist_roll answers a ping. It restarts after a mode change, and on a low
+        5 V supply a voltage dip (e.g. all joints switching torque on at once) can restart it too."""
         for _ in range(30):
             try:
                 if self.bus.ping("wrist_roll") is not None:
@@ -323,6 +328,7 @@ class SOFollower(Robot):
 
     def _seam_start(self) -> None:
         """Put wrist_roll in speed mode, holding still (as mirror_leader.start_velocity)."""
+        self._seam_wait_ready()  # configure() just switched torque on for every joint
         self._seam_homing = self._seam_read("Homing_Offset")
         self._seam_write("Goal_Velocity", 0)
         self._seam_set_mode(OperatingMode.VELOCITY.value)

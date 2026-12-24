@@ -290,3 +290,13 @@ def test_disconnect_stops_the_wrist_after_ctrl_c_left_the_port_busy(make_followe
     robot.disconnect()
     assert bus.write.call_args_list[0] == call("Goal_Velocity", "wrist_roll", 0, normalize=False)
     assert bus.port_handler.clearPort.called
+
+
+def test_wrist_start_waits_until_the_wrist_motor_answers(make_follower, range_file):
+    # on a low 5 V supply the wrist motor can restart when every joint switches torque on (2026-12-24)
+    robot, bus, _ = make_follower(range_file, {"value": _raw(500)})
+    answers = iter([None, None, None])
+    bus.ping.side_effect = lambda *_a, **_k: next(answers, 777)
+    robot.connect()
+    assert bus.ping.call_count >= 4  # three unanswered pings, then the wrist starts
+    assert call("Operating_Mode", "wrist_roll", 1, normalize=False) in bus.write.call_args_list
