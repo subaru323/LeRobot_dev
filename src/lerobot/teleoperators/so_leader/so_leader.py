@@ -14,8 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
 import logging
 import time
+from pathlib import Path
 
 from lerobot.motors import Motor, MotorCalibration, MotorNormMode
 from lerobot.motors.feetech import (
@@ -76,6 +78,13 @@ class SOLeader(Teleoperator):
         )
         # wrist_roll through the 4095/0 seam (docs/LOG.md P-004), read like dev_scripts/mirror_leader.py
         self.seam = SeamRange(config.wrist_roll_range_file, "L") if config.wrist_roll_range_file else None
+        # gripper along its measured range (dev_calibration/joint6_range.json), like the team app's mirror
+        self.gripper_range: tuple[int, int] | None = None
+        if config.gripper_range_file:
+            measured = json.loads(Path(config.gripper_range_file).read_text())
+            self.gripper_range = (int(measured["min"]["L6"]), int(measured["max"]["L6"]))
+            if self.gripper_range[1] <= self.gripper_range[0]:
+                raise ValueError(f"{config.gripper_range_file}: L6 max must be larger than L6 min")
 
     @property
     def action_features(self) -> dict[str, type]:
@@ -178,6 +187,12 @@ class SOLeader(Teleoperator):
                 "Present_Position", "wrist_roll", normalize=False, num_retry=self.config.num_read_retries
             )["wrist_roll"]
             action["wrist_roll.pos"] = self.seam.to_value(ticks)
+        if self.gripper_range:
+            low, high = self.gripper_range
+            raw = self.bus.sync_read(
+                "Present_Position", "gripper", normalize=False, num_retry=self.config.num_read_retries
+            )["gripper"]
+            action["gripper.pos"] = min(100.0, max(0.0, (raw - low) / (high - low) * 100))
         dt_ms = (time.perf_counter() - start) * 1e3
         logger.debug(f"{self} read action: {dt_ms:.1f}ms")
         return action

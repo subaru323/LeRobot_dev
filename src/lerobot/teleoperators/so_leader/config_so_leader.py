@@ -40,6 +40,13 @@ class SOLeaderConfig:
     # wrist_roll.pos is then -100 (MIN) .. 100 (MAX). Use it together with the follower's setting.
     wrist_roll_range_file: str | None = None
 
+    # gripper whose measured range differs from the calibration file: the leader's gripper moves about
+    # 1049..2322 (dev_calibration/joint6_range.json, measured 2026-12-18) while leader_L.json says 1992..3411,
+    # so the calibrated value stays near 0 and the follower barely opens. Set this to joint6_range.json to
+    # read it along the measured L6 range, as the team app's mirror does: gripper.pos is then 0 (MIN,
+    # closed) .. 100 (MAX, open), clamped.
+    gripper_range_file: str | None = None
+
 
 @TeleoperatorConfig.register_subclass("so101_leader")
 @TeleoperatorConfig.register_subclass("so100_leader")
