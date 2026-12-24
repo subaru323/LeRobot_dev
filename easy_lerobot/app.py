@@ -13,19 +13,20 @@ import time
 
 import streamlit as st
 
-from core.ui import connection_guard, local_run
+from core.ui import connection_guard, local_run, web_demo
 
 # The value shipped in secrets.toml.example; refusing it keeps the app closed until a real password is set.
 EXAMPLE_PASSWORD = "change-me"
 
 st.set_page_config(page_title="easy_lerobot", layout="centered")
 # Grey the page out with a spinner while the Pi is shutting down or rebooting.
-connection_guard()
+if not web_demo():
+    connection_guard()
 
 
 def password_entered() -> bool:
     """Show the password form until the right password is given; True once it was."""
-    if local_run() or st.session_state.get("authenticated"):
+    if local_run() or web_demo() or st.session_state.get("authenticated"):
         return True
     try:
         expected = st.secrets["app_password"]

@@ -1,0 +1,4 @@
+# Only what the screens need; the arms and training are never used in the web demo.
+streamlit>=1.66,<2.0
+pyserial
+feetech-servo-sdk

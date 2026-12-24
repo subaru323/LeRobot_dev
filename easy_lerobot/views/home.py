@@ -2,7 +2,7 @@ import streamlit as st
 
 from core import startup
 from core.help import help_button
-from core.ui import local_demo, set_test_mode, test_mode, test_mode_badge
+from core.ui import local_demo, set_test_mode, test_mode, test_mode_badge, web_demo
 
 MODES = [
     ("mirrorMODE", "views/mirror_mode.py", "リーダーの動きをフォロワーに映す"),
@@ -47,14 +47,16 @@ with st.container(horizontal=True, vertical_alignment="center", gap="small", key
             "テストモード",
             key="_test_mode_toggle",
             value=test_mode(),
-            disabled=local_demo(),
+            disabled=local_demo() or web_demo(),
             on_change=on_test_mode_change,
             help="アームをつながずに画面の流れだけを確かめます。ポート・モーター・ミラー・録画はすべて偽物になります。",
         )
         st.caption("アームなしで画面の流れを確かめるためのモードです。")
 
 test_mode_badge()
-if local_demo():
+if web_demo():
+    st.info("Web デモ：本物のアームにはつながっていません。ミラーと録画は模擬動作です。")
+elif local_demo():
     st.info("ローカル体験モード：ラズパイ・アームなしで操作できます。ミラーと録画は模擬動作です。")
 st.write("使うモードを選んでください。")
 

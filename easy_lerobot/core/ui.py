@@ -25,9 +25,14 @@ def local_demo() -> bool:
     return local_run() and os.environ.get("EASY_LEROBOT_LOCAL_DEMO") == "1"
 
 
+def web_demo() -> bool:
+    """demo/streamlit_app.py: the screens on a public host, without arms (test mode is forced on)."""
+    return os.environ.get("EASY_LEROBOT_WEB_DEMO") == "1"
+
+
 def test_mode() -> bool:
     """True while the UI runs without hardware (fake ports, motors and processes)."""
-    return local_demo() or TEST_MODE_FLAG.is_file()
+    return local_demo() or web_demo() or TEST_MODE_FLAG.is_file()
 
 
 def set_test_mode(on: bool):
