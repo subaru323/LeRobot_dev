@@ -1,6 +1,7 @@
 """wrist_roll through the 4095/0 seam (docs/LOG.md P-004), driven like dev_scripts/mirror_leader.py."""
 
 import json
+import threading
 from contextlib import contextmanager
 from unittest.mock import MagicMock, call, patch
 
@@ -100,7 +101,7 @@ def _make_bus(present_raw: dict, mode: int = 0) -> MagicMock:
 def make_follower(tmp_path):
     robots = []
 
-    def _make(range_file=None, present_raw=None, mode=0):
+    def _make(range_file=None, present_raw=None, mode=0, stop_after_s=0.3):
         present = {"value": 0} if present_raw is None else present_raw
         bus = _make_bus(present, mode)
 
@@ -110,7 +111,10 @@ def make_follower(tmp_path):
 
         with patch("lerobot.robots.so_follower.so_follower.FeetechMotorsBus", side_effect=_bus_side_effect):
             cfg = SO101FollowerConfig(
-                port="/dev/null", calibration_dir=tmp_path, wrist_roll_range_file=range_file
+                port="/dev/null",
+                calibration_dir=tmp_path,
+                wrist_roll_range_file=range_file,
+                wrist_roll_stop_after_s=stop_after_s,
             )
             robot = SO101Follower(cfg)
         robots.append(robot)
@@ -229,3 +233,60 @@ def test_leader_reads_wrist_roll_along_the_range(tmp_path, range_file):
         leader.connect()
         assert leader.get_action()["wrist_roll.pos"] == pytest.approx(100)
         leader.disconnect()
+
+
+def _wait(seconds: float) -> None:
+    """Really wait: time.sleep is patched in these tests."""
+    threading.Event().wait(seconds)
+
+
+def test_wrist_roll_stops_when_commands_pause(make_follower, range_file, caplog):
+    # lerobot-record sends no command while it saves an episode: the wrist must not keep its speed
+    caplog.set_level("INFO")
+    robot, bus, _ = make_follower(range_file, {"value": _raw(F_MIN)}, stop_after_s=0.05)
+    robot.connect()
+    robot.send_action(ACTION)
+    assert bus.write.call_args == call("Goal_Velocity", "wrist_roll", 3000, normalize=False)
+    _wait(0.3)
+    assert bus.write.call_args == call("Goal_Velocity", "wrist_roll", 0, normalize=False)
+    assert any("wrist_roll stopped, no command for" in r.message for r in caplog.records)
+    bus.write.reset_mock()
+    _wait(0.2)
+    assert not bus.write.called  # stops once, does not keep writing
+
+
+def test_wrist_roll_keeps_its_speed_while_commands_arrive(make_follower, range_file):
+    robot, bus, _ = make_follower(range_file, {"value": _raw(F_MIN)}, stop_after_s=1.0)
+    robot.connect()
+    for _ in range(5):
+        robot.send_action(ACTION)
+        _wait(0.05)
+    assert bus.write.call_args == call("Goal_Velocity", "wrist_roll", 3000, normalize=False)
+
+
+def test_disconnect_ends_the_watchdog(make_follower, range_file):
+    robot, _, _ = make_follower(range_file, {"value": _raw(500)})
+    robot.connect()
+    watchdog = robot._seam_watchdog
+    assert watchdog is not None and watchdog.is_alive()
+    robot.disconnect()
+    assert not watchdog.is_alive()
+
+
+def test_disconnect_stops_the_wrist_after_ctrl_c_left_the_port_busy(make_follower, range_file):
+    # Ctrl+C in the middle of a bus transfer leaves the port marked busy; the stop must still go out
+    robot, bus, _ = make_follower(range_file, {"value": _raw(500)})
+    robot.connect()
+    bus.port_handler.is_using = True
+    write = bus.write.side_effect
+
+    def _write_when_free(data_name, motor, value, **kwargs):
+        if bus.port_handler.is_using:
+            raise ConnectionError(f"Failed to write '{data_name}' on id_=5 [TxRxResult] Port is in use!")
+        return write(data_name, motor, value, **kwargs)
+
+    bus.write.side_effect = _write_when_free
+    bus.write.reset_mock()
+    robot.disconnect()
+    assert bus.write.call_args_list[0] == call("Goal_Velocity", "wrist_roll", 0, normalize=False)
+    assert bus.port_handler.clearPort.called
